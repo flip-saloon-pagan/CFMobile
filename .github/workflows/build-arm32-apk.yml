@@ -1,0 +1,70 @@
+name: Build CFMobile ARM32 APK
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-arm32:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Install dependencies
+        run: npm ci || npm install --legacy-peer-deps
+
+      - name: Prebuild Android project
+        run: npx expo prebuild --platform android --clean
+
+      - name: Restrict build to ARM 32-bit (armeabi-v7a)
+        run: |
+          if grep -q "^reactNativeArchitectures=" android/gradle.properties; then
+            sed -i 's/^reactNativeArchitectures=.*/reactNativeArchitectures=armeabi-v7a/' android/gradle.properties
+          else
+            echo "reactNativeArchitectures=armeabi-v7a" >> android/gradle.properties
+          fi
+
+      - name: Build Release APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon
+
+      - name: Sign APK for direct install
+        run: |
+          BUILD_TOOLS=$(ls -d "$ANDROID_HOME/build-tools/"* | sort -V | tail -n 1)
+          APK_IN=$(ls android/app/build/outputs/apk/release/*.apk | head -n 1)
+
+          keytool -genkeypair -v \
+            -keystore release.jks \
+            -alias cfmobile \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass android123 -keypass android123 \
+            -dname "CN=CFMobile, OU=Dev, O=Local, L=IN, S=IN, C=IN"
+
+          "$BUILD_TOOLS/zipalign" -f -p 4 "$APK_IN" aligned.apk
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks release.jks \
+            --ks-key-alias cfmobile \
+            --ks-pass pass:android123 \
+            --key-pass pass:android123 \
+            --out CFMobile-foss-arm32.apk \
+            aligned.apk
+
+      - name: Upload ARM32 APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: CFMobile-foss-arm32-apk
+          path: CFMobile-foss-arm32.apk
